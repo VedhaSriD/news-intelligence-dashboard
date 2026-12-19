@@ -12,6 +12,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 
 from app.core.config import get_settings
+from app.core.database import engine, Base
 from app.core.logger import setup_logging, get_logger
 from app.middleware.rate_limit import RateLimitMiddleware
 from app.api.routes_articles   import router as articles_router
@@ -31,6 +32,8 @@ scheduler= AsyncIOScheduler(timezone="UTC")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     logger.info(f"Starting scheduler — refresh every {settings.refresh_interval_hours}h")
     scheduler.add_job(
         run_refresh_job,

@@ -116,6 +116,7 @@ async def run_refresh_job() -> dict:
 
         except Exception as e:
             logger.error(f"Refresh job failed: {e}", exc_info=True)
+            await db.rollback()
             run.status        = "failed"
             run.completed_at  = datetime.now(timezone.utc)
             run.error_message = str(e)

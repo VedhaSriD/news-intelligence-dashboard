@@ -3,6 +3,7 @@ services/fetch_news.py
 Fetches articles from NewsAPI and RSS feeds.
 Returns normalized article dicts ready for the deduplication pipeline.
 """
+import asyncio
 import hashlib
 import re
 import logging
@@ -228,18 +229,20 @@ async def fetch_gdelt(category: str, query: str) -> list[dict]:
 
 
 async def fetch_all_articles() -> list[dict]:
-    all_articles = []
+    tasks = []
     for cat, q in CATEGORY_QUERIES.items():
-        try:
-            all_articles.extend(await fetch_newsapi(cat, q))
-        except Exception as e:
-            logger.error(f"NewsAPI failed for {cat}: {e}")
-        try:
-            all_articles.extend(await fetch_gdelt(cat, q))
-        except Exception as e:
-            logger.error(f"GDELT failed for {cat}: {e}")
+        tasks.append(fetch_newsapi(cat, q))
+        tasks.append(fetch_gdelt(cat, q))
     for cat, feeds in RSS_FEEDS.items():
         for feed_url in feeds:
-            all_articles.extend(await fetch_rss(cat, feed_url))
+            tasks.append(fetch_rss(cat, feed_url))
+
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    all_articles = []
+    for res in results:
+        if isinstance(res, list):
+            all_articles.extend(res)
+        elif isinstance(res, Exception):
+            logger.error(f"Source fetch failed: {res}")
     logger.info(f"Total raw articles fetched: {len(all_articles)}")
     return all_articles

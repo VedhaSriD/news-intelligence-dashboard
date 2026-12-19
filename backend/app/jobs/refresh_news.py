@@ -5,6 +5,7 @@ Called by the scheduler and by POST /api/v1/jobs/refresh.
 """
 import logging
 from datetime import datetime, timezone
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -35,7 +36,7 @@ async def _save_articles(db: AsyncSession, articles: list[dict]) -> int:
         cid = a.get("duplicate_cluster_id")
         if cid and cid not in cluster_ids:
             db.add(ArticleCluster(
-                id=cid,
+                id=UUID(cid) if isinstance(cid, str) else cid,
                 article_count=sum(1 for x in articles if x.get("duplicate_cluster_id") == cid)
             ))
             cluster_ids.add(cid)
@@ -60,7 +61,11 @@ async def _save_articles(db: AsyncSession, articles: list[dict]) -> int:
             credibility_score=a.get("credibility_score", 0.70),
             freshness_score=a.get("freshness_score", 1.0),
             content_completeness=a.get("content_completeness", 0.5),
-            duplicate_cluster_id=a.get("duplicate_cluster_id"),
+            duplicate_cluster_id=(
+                UUID(a["duplicate_cluster_id"])
+                if isinstance(a.get("duplicate_cluster_id"), str)
+                else a.get("duplicate_cluster_id")
+            ),
             is_cluster_representative=a.get("is_cluster_representative", False),
             cluster_source_count=a.get("cluster_source_count", 1),
             is_breaking=a.get("is_breaking", False),

@@ -5,7 +5,7 @@ Registers all routers, middleware, CORS, and the APScheduler.
 """
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, BackgroundTasks
+from fastapi import FastAPI, BackgroundTasks, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -14,6 +14,7 @@ from apscheduler.triggers.cron import CronTrigger
 from app.core.config import get_settings
 from app.core.database import engine, Base
 from app.core.logger import setup_logging, get_logger
+from app.core.security import require_admin
 from app.middleware.rate_limit import RateLimitMiddleware
 from app.api.routes_articles   import router as articles_router
 from app.api.routes_categories  import router as categories_router
@@ -75,14 +76,14 @@ app.include_router(health_router)
 app.include_router(admin_router)
 
 
-@app.post("/api/v1/jobs/refresh", tags=["system"])
+@app.post("/api/v1/jobs/refresh", tags=["system"], dependencies=[Depends(require_admin)])
 async def manual_refresh(background_tasks: BackgroundTasks):
-    """Manually trigger a news refresh. Rate limited to 5/min."""
+    """Manually trigger a news refresh. Requires admin auth."""
     background_tasks.add_task(run_refresh_job)
     return {"message": "Refresh job queued", "status": "accepted"}
 
 
-@app.post("/api/v1/jobs/digest", tags=["system"])
+@app.post("/api/v1/jobs/digest", tags=["system"], dependencies=[Depends(require_admin)])
 async def manual_digest(background_tasks: BackgroundTasks):
     background_tasks.add_task(run_digest_job)
     return {"message": "Digest job queued", "status": "accepted"}

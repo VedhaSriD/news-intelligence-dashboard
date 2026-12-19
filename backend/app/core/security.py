@@ -7,8 +7,9 @@ import logging
 import time
 from typing import Optional
 import httpx
-from fastapi import HTTPException, Security, status
+from fastapi import Header, HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from app.core.config import get_settings
 
 logger   = logging.getLogger(__name__)
 bearer   = HTTPBearer(auto_error=False)
@@ -65,5 +66,31 @@ async def require_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
+        )
+    return user_id
+
+
+async def require_admin(
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer),
+    x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+) -> str:
+    """
+    Require either a valid X-Admin-Key header (when ADMIN_API_KEY is configured)
+    or a Clerk JWT whose user ID is listed in ADMIN_USER_IDS.
+    """
+    settings = get_settings()
+    if settings.admin_api_key and x_admin_key == settings.admin_api_key:
+        return "admin_key"
+
+    user_id = await get_current_user_id(credentials)
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin authentication required",
+        )
+    if user_id not in settings.admin_user_ids_list:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin privileges required",
         )
     return user_id

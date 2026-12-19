@@ -7,12 +7,12 @@ Layer 2+3: Fuzzy headline similarity + time window clustering
 Layer 4: Winner selection by composite score
 """
 import logging
+import math
 import re
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 from uuid import uuid4
 
-import numpy as np
 from rapidfuzz import fuzz
 
 logger = logging.getLogger(__name__)
@@ -42,8 +42,8 @@ def compute_freshness(published_at: datetime) -> float:
     now = datetime.now(timezone.utc)
     if published_at.tzinfo is None:
         published_at = published_at.replace(tzinfo=timezone.utc)
-    age_hours = (now - published_at).total_seconds() / 3600
-    return max(0.0, float(np.exp(-age_hours * np.log(2) / 24)))
+    age_hours = max(0.0, (now - published_at).total_seconds() / 3600)
+    return max(0.0, float(math.exp(-age_hours * math.log(2) / 24)))
 
 
 def compute_completeness(article: dict) -> float:
@@ -83,7 +83,20 @@ def remove_exact_duplicates(articles: list[dict], known: set[str]) -> tuple[list
     return unique, seen
 
 
-def build_clusters(articles: list[dict]) -> list[list[dict]]:
+def _has_conflicting_numbers(t1: str, t2: str) -> bool:
+    """Prevent merging stories with different key numbers (e.g. Q1 vs Q2, 2025 vs 2026)."""
+    nums1 = set(re.findall(r"\b\d+(?:\.\d+)?\b", t1))
+    nums2 = set(re.findall(r"\b\d+(?:\.\d+)?\b", t2))
+    if nums1 and nums2 and nums1 != nums2:
+        return True
+    return False
+
+
+def build_clusters(
+    articles: list[dict],
+    threshold: float = NEAR_DUPE_THRESHOLD,
+    window_hours: int = TIME_WINDOW_HOURS,
+) -> list[list[dict]]:
     clusters: list[list[dict]] = []
     reps:     list[dict]       = []
     sorted_  = sorted(articles, key=lambda x: x["published_at"], reverse=True)
@@ -99,10 +112,12 @@ def build_clusters(articles: list[dict]) -> list[list[dict]]:
             rep_time = rep["published_at"]
             if rep_time.tzinfo is None:
                 rep_time = rep_time.replace(tzinfo=timezone.utc)
-            if abs((pub_time - rep_time).total_seconds()) / 3600 > TIME_WINDOW_HOURS:
+            if abs((pub_time - rep_time).total_seconds()) / 3600 > window_hours:
                 continue
             rep_title = rep.get("title_normalized") or rep.get("title", "")
-            if fuzz.token_sort_ratio(title, rep_title) / 100.0 >= NEAR_DUPE_THRESHOLD:
+            if fuzz.token_sort_ratio(title, rep_title) / 100.0 >= threshold:
+                if _has_conflicting_numbers(title, rep_title):
+                    continue
                 matched = i; break
 
         if matched is not None:

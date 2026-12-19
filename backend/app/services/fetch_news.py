@@ -6,6 +6,7 @@ Returns normalized article dicts ready for the deduplication pipeline.
 import hashlib
 import re
 import logging
+import unicodedata
 from datetime import datetime, timezone
 from urllib.parse import urlparse, urlencode, parse_qs, urlunparse
 
@@ -32,24 +33,38 @@ CATEGORY_QUERIES = {
 
 RSS_FEEDS = {
     "ai":         ["https://www.technologyreview.com/feed/"],
-    "technology": ["https://feeds.arstechnica.com/arstechnica/index"],
-    "world":      ["https://feeds.bbci.co.uk/news/world/rss.xml"],
+    "technology": ["https://feeds.arstechnica.com/arstechnica/index", "https://www.theverge.com/rss/index.xml"],
+    "education":  ["https://www.edsurge.com/news.rss"],
+    "politics":   ["https://feeds.bbci.co.uk/news/politics/rss.xml"],
+    "business":   ["https://feeds.bbci.co.uk/news/business/rss.xml"],
+    "startups":   ["https://techcrunch.com/category/startups/feed/"],
+    "world":      ["https://feeds.bbci.co.uk/news/world/rss.xml", "https://www.aljazeera.com/xml/rss/all.xml"],
     "health":     ["https://www.who.int/rss-feeds/news-english.xml"],
     "sports":     ["https://feeds.bbci.co.uk/sport/rss.xml"],
 }
 
 
 def normalize_url(url: str) -> str:
-    """Strips tracking params (utm_*, fbclid, etc.) from a URL."""
+    """Strips tracking params (utm_*, fbclid, etc.) and normalizes scheme/host/trailing slash."""
     STRIP = {
         "utm_source", "utm_medium", "utm_campaign", "utm_term",
         "utm_content", "fbclid", "gclid", "ref", "source", "_ga",
     }
     try:
-        p  = urlparse(url)
+        p  = urlparse(url.strip())
         qs = parse_qs(p.query, keep_blank_values=False)
-        cq = {k: v for k, v in qs.items() if k.lower() not in STRIP}
-        return urlunparse(p._replace(query=urlencode(cq, doseq=True), fragment=""))
+        cq = {k: v for k, v in sorted(qs.items()) if k.lower() not in STRIP}
+        path = p.path.rstrip("/") or "/"
+        netloc = p.netloc.lower()
+        if netloc.startswith("www."):
+            netloc = netloc[4:]
+        return urlunparse(p._replace(
+            scheme=p.scheme.lower() or "https",
+            netloc=netloc,
+            path=path,
+            query=urlencode(cq, doseq=True),
+            fragment="",
+        ))
     except Exception:
         return url
 
@@ -59,7 +74,9 @@ def url_hash(url: str) -> str:
 
 
 def normalize_title(title: str) -> str:
-    return re.sub(r"[^a-z0-9 ]", "", title.lower()).strip()
+    text = unicodedata.normalize("NFKC", title or "").lower()
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def parse_date(date_str: str | None) -> datetime:
@@ -120,19 +137,25 @@ async def fetch_newsapi(category: str, query: str) -> list[dict]:
 
 async def fetch_rss(category: str, feed_url: str) -> list[dict]:
     try:
-        feed = feedparser.parse(feed_url)
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            resp = await client.get(feed_url, headers={"User-Agent": "NewsIntel/1.0"})
+            resp.raise_for_status()
+            feed = feedparser.parse(resp.text)
+
         articles = []
         for entry in feed.entries[:15]:
             url = entry.get("link", "")
-            if not url:
+            if not url or not url.startswith(("http://", "https://")):
+                continue
+            title = (entry.get("title") or "").strip()
+            if not title:
                 continue
             canonical = normalize_url(url)
-            title     = entry.get("title", "").strip()
             articles.append({
                 "title":            title,
                 "title_normalized": normalize_title(title),
                 "summary":          None,
-                "content_snippet":  (entry.get("summary") or "")[:500],
+                "content_snippet":  (entry.get("summary") or entry.get("description") or "")[:500],
                 "category":         category,
                 "source_name":      feed.feed.get("title", "RSS Feed"),
                 "source_url":       url,
@@ -144,10 +167,64 @@ async def fetch_rss(category: str, feed_url: str) -> list[dict]:
                 "language":         "en",
                 "raw_data":         None,
             })
+        logger.info(f"RSS ({feed_url}): {len(articles)} articles for '{category}'")
         return articles
     except Exception as e:
         logger.error(f"RSS fetch failed {feed_url}: {e}")
         return []
+
+
+@retry(stop=stop_after_attempt(2), wait=wait_exponential(min=2, max=6))
+async def fetch_gdelt(category: str, query: str) -> list[dict]:
+    """Fetches global news articles from GDELT DOC 2.0 API (no API key required)."""
+    params = {
+        "query": f"({query}) sourcelang:english",
+        "mode": "artlist",
+        "maxrecords": "15",
+        "format": "json",
+        "sort": "datedesc",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get("https://api.gdeltproject.org/api/v2/doc/doc", params=params)
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as e:
+        logger.warning(f"GDELT fetch failed for '{category}': {e}")
+        return []
+
+    articles = []
+    for item in data.get("articles", []):
+        url = item.get("url", "")
+        title = (item.get("title") or "").strip()
+        if not url or not title or not url.startswith(("http://", "https://")):
+            continue
+        canonical = normalize_url(url)
+        seendate = item.get("seendate")
+        pub_dt = datetime.now(timezone.utc)
+        if seendate:
+            try:
+                pub_dt = datetime.strptime(seendate, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+        articles.append({
+            "title":            title,
+            "title_normalized": normalize_title(title),
+            "summary":          None,
+            "content_snippet":  "",
+            "category":         category,
+            "source_name":      item.get("domain") or "GDELT Source",
+            "source_url":       url,
+            "canonical_url":    canonical,
+            "url_hash":         url_hash(canonical),
+            "image_url":        item.get("socialimage") or None,
+            "author":           None,
+            "published_at":     pub_dt,
+            "language":         "en",
+            "raw_data":         {"sourcecountry": item.get("sourcecountry")} if item.get("sourcecountry") else None,
+        })
+    logger.info(f"GDELT: {len(articles)} articles for '{category}'")
+    return articles
 
 
 async def fetch_all_articles() -> list[dict]:
@@ -157,6 +234,10 @@ async def fetch_all_articles() -> list[dict]:
             all_articles.extend(await fetch_newsapi(cat, q))
         except Exception as e:
             logger.error(f"NewsAPI failed for {cat}: {e}")
+        try:
+            all_articles.extend(await fetch_gdelt(cat, q))
+        except Exception as e:
+            logger.error(f"GDELT failed for {cat}: {e}")
     for cat, feeds in RSS_FEEDS.items():
         for feed_url in feeds:
             all_articles.extend(await fetch_rss(cat, feed_url))

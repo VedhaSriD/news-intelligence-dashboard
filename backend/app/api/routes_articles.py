@@ -22,31 +22,42 @@ VALID_CATEGORIES = [
     "business", "startups", "world", "sports", "health",
 ]
 
-@router.get("/latest")
-async def get_latest():
-    return {
-        "total": 1,
-        "page": 1,
-        "page_size": 20,
-        "results": [
-            {
-                "id": "1",
-                "title": "NewsIntel API Working",
-                "summary": "Backend connected successfully.",
-                "category": "technology",
-                "source_name": "Demo Source",
-                "canonical_url": "https://example.com",
-                "published_at": "2026-05-21T07:00:00Z",
-                "credibility_score": 0.95,
-                "freshness_score": 0.90,
-                "composite_score": 0.92,
-                "fact_check_status": "clear",
-                "is_breaking": False,
-                "cluster_source_count": 1,
-                "tags": ["demo"]
-            }
-        ]
-    }
+@router.get("/latest", response_model=PaginatedArticles)
+async def get_latest(
+    hours:     int           = Query(24, ge=1, le=168),
+    category:  Optional[str] = Query(None),
+    page:      int           = Query(1, ge=1),
+    page_size: int           = Query(20, ge=5, le=100),
+    db: AsyncSession         = Depends(get_db),
+):
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    conditions = [
+        Article.published_at >= cutoff,
+        Article.is_cluster_representative == True,
+    ]
+    if category:
+        if category not in VALID_CATEGORIES:
+            raise HTTPException(400, f"Invalid category. Must be one of: {', '.join(VALID_CATEGORIES)}")
+        conditions.append(Article.category == category)
+
+    total = (await db.execute(
+        select(func.count()).select_from(Article).where(and_(*conditions))
+    )).scalar_one()
+
+    results = (await db.execute(
+        select(Article)
+        .where(and_(*conditions))
+        .order_by(desc(Article.is_breaking), desc(Article.published_at))
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )).scalars().all()
+
+    return PaginatedArticles(
+        total=total,
+        page=page,
+        page_size=page_size,
+        results=[ArticleOut.model_validate(a) for a in results],
+    )
 
 
 @router.get("/archive", response_model=PaginatedArticles)

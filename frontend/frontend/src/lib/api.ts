@@ -7,7 +7,12 @@ import type {
 } from "@/types";
 import { MOCK_ARTICLES } from "@/lib/constants";
 
-const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const BASE =
+  process.env.NEXT_PUBLIC_API_URL && !process.env.NEXT_PUBLIC_API_URL.includes("newsintel-api.onrender.com")
+    ? process.env.NEXT_PUBLIC_API_URL
+    : process.env.NODE_ENV === "production"
+      ? "https://newsintel-api-2mtw.onrender.com"
+      : "http://localhost:8000";
 
 async function apiFetch<T>(
   path: string,
